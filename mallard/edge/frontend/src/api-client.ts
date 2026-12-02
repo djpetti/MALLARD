@@ -24,6 +24,7 @@ import {
   FiefAccessTokenMissingScope,
   FiefUserInfo,
 } from "@fief/fief";
+import { retry, RetryConfig } from "ts-retry-promise";
 
 // These global variables are expected to be pre-set by an external script.
 // Base URL for the MALLARD API.
@@ -64,8 +65,48 @@ export const DEFAULT_ORDERINGS: Ordering[] = [
 ];
 
 /**
+ * Retry configuration for API calls.
+ * - Maximum 10 retries
+ * - Exponential backoff with max 10 seconds
+ * - Overall timeout of 1 minute
+ * - Does not retry 404 (Not Found) errors
+ */
+const API_RETRY_CONFIG: Partial<RetryConfig<any>> = {
+  retries: 10,
+  maxBackOff: 10000,
+  timeout: 60000,
+  backoff: "EXPONENTIAL" as const,
+  retryIf: (error: Error) => {
+    // Don't retry 404 errors
+    if (error instanceof Error && "response" in error) {
+      const axiosError = error as any;
+      if (axiosError.response?.status === 404) {
+        return false;
+      }
+    }
+    return true;
+  },
+  logger: (msg: string) => {
+    console.error(msg);
+  },
+};
+
+/**
+ * Wrapper function that applies retry logic to an async function.
+ * @param {Function} fn The async function to retry.
+ * @return {Function} The wrapped function with retry logic.
+ */
+function withRetry<T>(
+  fn: (...args: any[]) => Promise<T>
+): (...args: any[]) => Promise<T> {
+  return (...args) => retry(() => fn(...args), API_RETRY_CONFIG);
+}
+
+/**
  * Checks that the user is authenticated, and forces them to log in
  * if they aren't.
+ * This function is not retried because it handles its own errors
+ * and involves user interaction (redirect to login).
  */
 async function ensureAuthenticated(): Promise<void> {
   if (!fiefAuth) {
@@ -116,7 +157,9 @@ async function ensureAuthenticated(): Promise<void> {
 
 /**
  * Gets the current authentication token.
- * @return {string} The authentication token or undefined if auth is not
+ * This function is not retried because it calls ensureAuthenticated which
+ * handles its own errors and involves user interaction.
+ * @return {string | undefined} The authentication token or undefined if auth is not
  *  enabled, or it failed.
  */
 async function getAuthToken(): Promise<string | undefined> {
@@ -134,6 +177,8 @@ async function getAuthToken(): Promise<string | undefined> {
 
 /**
  * Gets the correct headers to use for authentication.
+ * This function is not retried because it calls getAuthToken which
+ * handles its own errors and involves authentication state.
  * @return {AxiosRequestHeaders} The authentication headers.
  */
 async function getAuthHeaders(): Promise<{ Authorization: string } | {}> {
@@ -143,6 +188,8 @@ async function getAuthHeaders(): Promise<{ Authorization: string } | {}> {
 
 /**
  * Gets the query string to use for authentication.
+ * This function is not retried because it calls getAuthToken which
+ * handles its own errors and involves authentication state.
  * @return {string} The query string.
  */
 async function getAuthQueryString(): Promise<string> {
@@ -264,7 +311,7 @@ export function logout() {
  * @param {string | null} cursor The continuation token, or empty to start a query.
  * @return {CursorQueryResponse} The cursor-only result of the query.
  */
-export async function queryImages(
+export const queryImages = withRetry(async function queryImages(
   query: ImageQuery[],
   orderings: Ordering[] = DEFAULT_ORDERINGS,
   resultsPerPage?: number,
@@ -272,7 +319,7 @@ export async function queryImages(
 ): Promise<CursorQueryResponse> {
   const authHeaders = await getAuthHeaders();
 
-  const response = await api
+  return await api
     .queryArtifactsQueryPost(
       resultsPerPage,
       undefined,
@@ -285,15 +332,15 @@ export async function queryImages(
       },
       { headers: authHeaders }
     )
+    .then((response) => ({
+      imageIds: response.data.imageIds,
+      nextCursor: response.data.nextCursor ?? null,
+    }))
     .catch(function (error) {
       console.error(error.toJSON());
       throw error;
     });
-  return {
-    imageIds: response.data.imageIds,
-    nextCursor: response.data.nextCursor ?? null,
-  };
-}
+});
 
 /**
  * Loads a specific thumbnail.
@@ -301,7 +348,7 @@ export async function queryImages(
  * @param {number} thumbnailWidth The requested thumbnail width in pixels.
  * @return {Blob} The raw thumbnail image blob data.
  */
-export async function loadThumbnail(
+export const loadThumbnail = withRetry(async function loadThumbnail(
   imageId: ObjectRef,
   thumbnailWidth: number
 ): Promise<Blob> {
@@ -324,14 +371,16 @@ export async function loadThumbnail(
     });
   // OpenAPI for some reason treats this as text instead of a blob by default.
   return response.data;
-}
+});
 
 /**
  * Loads a specific image.
  * @param {ObjectRef} imageId The ID of the image to load.
  * @return {Blob} The raw image blob data.
  */
-export async function loadImage(imageId: ObjectRef): Promise<Blob> {
+export const loadImage = withRetry(async function loadImage(
+  imageId: ObjectRef
+): Promise<Blob> {
   const authHeaders = await getAuthHeaders();
 
   const response = await imagesApi
@@ -345,14 +394,14 @@ export async function loadImage(imageId: ObjectRef): Promise<Blob> {
     });
 
   return response.data;
-}
+});
 
 /**
  * Loads metadata for an image.
  * @param {ObjectRef} artifactIds The IDs of the artifacts to load metadata for.
  * @return {UavImageMetadata[]} The corresponding metadata for each image.
  */
-export async function getMetadata(
+export const getMetadata = withRetry(async function getMetadata(
   artifactIds: TypedObjectRef[]
 ): Promise<(UavImageMetadata | UavVideoMetadata)[]> {
   const authHeaders = await getAuthHeaders();
@@ -395,7 +444,7 @@ export async function getMetadata(
   return artifactIds.map(
     (o) => idsToMeta.get(o.id) as UavImageMetadata | UavVideoMetadata
   );
-}
+});
 
 /**
  * Uploads a new image.
@@ -405,7 +454,7 @@ export async function getMetadata(
  *  whenever the upload progresses.
  * @return {ObjectRef} The ID of the new artifact that it created.
  */
-export async function createImage(
+export const createImage = withRetry(async function createImage(
   imageData: Blob,
   { name, metadata }: { name: string; metadata: UavImageMetadata },
   onProgress?: (percentDone: number) => void
@@ -443,7 +492,7 @@ export async function createImage(
     bucket: response.data.imageId.bucket,
     name: response.data.imageId.name,
   };
-}
+});
 
 /**
  * Uploads a new video.
@@ -453,7 +502,7 @@ export async function createImage(
  *  whenever the upload progresses.
  * @return {ObjectRef} The ID of the new artifact that it created.
  */
-export async function createVideo(
+export const createVideo = withRetry(async function createVideo(
   videoData: Blob,
   { name, metadata }: { name: string; metadata: UavVideoMetadata },
   onProgress?: (percentDone: number) => void
@@ -491,13 +540,15 @@ export async function createVideo(
     bucket: response.data.videoId.bucket,
     name: response.data.videoId.name,
   };
-}
+});
 
 /**
  * Deletes the specified images.
  * @param {ObjectRef[]} images The images to delete.
  */
-export async function deleteImages(images: ObjectRef[]): Promise<void> {
+export const deleteImages = withRetry(async function deleteImages(
+  images: ObjectRef[]
+): Promise<void> {
   const authHeaders = await getAuthHeaders();
 
   await imagesApi
@@ -506,7 +557,7 @@ export async function deleteImages(images: ObjectRef[]): Promise<void> {
       console.error(error.toJSON());
       throw error;
     });
-}
+});
 
 /**
  * Infers metadata from a provided image.
@@ -515,7 +566,7 @@ export async function deleteImages(images: ObjectRef[]): Promise<void> {
  * @param {UavImageMetadata} knownMetadata Any previously-known metadata.
  * @return {UavImageMetadata} The inferred metadata.
  */
-export async function inferImageMetadata(
+export const inferImageMetadata = withRetry(async function inferImageMetadata(
   imageData: Blob,
   { name, knownMetadata }: { name: string; knownMetadata: UavImageMetadata }
 ): Promise<UavImageMetadata> {
@@ -539,7 +590,7 @@ export async function inferImageMetadata(
     });
 
   return response.data;
-}
+});
 
 /**
  * Infers metadata from a provided video.
@@ -548,7 +599,7 @@ export async function inferImageMetadata(
  * @param {UavImageMetadata} knownMetadata Any previously-known metadata.
  * @return {UavImageMetadata} The inferred metadata.
  */
-export async function inferVideoMetadata(
+export const inferVideoMetadata = withRetry(async function inferVideoMetadata(
   videoData: Blob,
   { name, knownMetadata }: { name: string; knownMetadata: UavVideoMetadata }
 ): Promise<UavVideoMetadata> {
@@ -571,7 +622,7 @@ export async function inferVideoMetadata(
     });
 
   return response.data;
-}
+});
 
 /**
  * Updates the metadata for an entire set of images at once.
@@ -586,7 +637,7 @@ export async function inferVideoMetadata(
  * @param {boolean} ignoreLength If true, it will not overwrite the
  *  number of frames and FPS parameters for videos.
  */
-export async function batchUpdateMetadata(
+export const batchUpdateMetadata = withRetry(async function batchUpdateMetadata(
   metadata: UavImageMetadata | UavVideoMetadata,
   artifacts: TypedObjectRef[],
   incrementSequence?: boolean,
@@ -652,14 +703,14 @@ export async function batchUpdateMetadata(
         throw error;
       });
   }
-}
+});
 
 /**
  * Gets the URL for an artifact.
  * @param {TypedObjectRef} artifactId The ID of the artifact.
  * @return {string} The artifact URL.
  */
-export async function getArtifactUrl(
+export const getArtifactUrl = withRetry(async function getArtifactUrl(
   artifactId: TypedObjectRef
 ): Promise<string> {
   const router = artifactId.type == ObjectType.IMAGE ? "images" : "videos";
@@ -669,33 +720,35 @@ export async function getArtifactUrl(
     artifactId.id.bucket,
     `${artifactId.id.name}?${await getAuthQueryString()}`
   );
-}
+});
 
 /**
  * Gets a video's timestamp download URL when its timestamp file exists.
  * @param {TypedObjectRef} artifactId The ID of the artifact.
  * @return {Promise<string | null>} The URL, or null for missing timestamps or non-videos.
  */
-export async function getVideoTimestampsUrl(
-  artifactId: TypedObjectRef
-): Promise<string | null> {
-  if (artifactId.type !== ObjectType.VIDEO) {
-    return null;
-  }
+export const getVideoTimestampsUrl = withRetry(
+  async function getVideoTimestampsUrl(
+    artifactId: TypedObjectRef
+  ): Promise<string | null> {
+    if (artifactId.type !== ObjectType.VIDEO) {
+      return null;
+    }
 
-  const url = urlJoin(
-    API_BASE_URL,
-    "videos",
-    "timestamps",
-    encodeURIComponent(artifactId.id.bucket),
-    `${encodeURIComponent(artifactId.id.name)}?${await getAuthQueryString()}`
-  );
-  const response = await axios.head(url, {
-    // Missing timestamps are expected, but authentication and server errors are not.
-    validateStatus: (status) => status === 200 || status === 404,
-  });
-  return response.status === 200 ? url : null;
-}
+    const url = urlJoin(
+      API_BASE_URL,
+      "videos",
+      "timestamps",
+      encodeURIComponent(artifactId.id.bucket),
+      `${encodeURIComponent(artifactId.id.name)}?${await getAuthQueryString()}`
+    );
+    const response = await axios.head(url, {
+      // Missing timestamps are expected, but authentication and server errors are not.
+      validateStatus: (status) => status === 200 || status === 404,
+    });
+    return response.status === 200 ? url : null;
+  }
+);
 
 /**
  * Gets the URL for a preview of an artifact.
@@ -703,7 +756,7 @@ export async function getVideoTimestampsUrl(
  * @return {string | null} The preview URL, or undefined if the
  *   artifact is not a video.
  */
-export async function getPreviewVideoUrl(
+export const getPreviewVideoUrl = withRetry(async function getPreviewVideoUrl(
   artifactId: TypedObjectRef
 ): Promise<string | null> {
   if (artifactId.type !== ObjectType.VIDEO) {
@@ -718,7 +771,7 @@ export async function getPreviewVideoUrl(
     artifactId.id.bucket,
     `${artifactId.id.name}?${await getAuthQueryString()}`
   );
-}
+});
 
 /**
  * Gets the URL for the streamable version of an artifact.
@@ -726,19 +779,21 @@ export async function getPreviewVideoUrl(
  * @return {string | null} The streaming URL, or undefined if the
  *   artifact is not a video.
  */
-export async function getStreamableVideoUrl(
-  artifactId: TypedObjectRef
-): Promise<string | null> {
-  if (artifactId.type !== ObjectType.VIDEO) {
-    // Previews are only available for videos.
-    return null;
-  }
+export const getStreamableVideoUrl = withRetry(
+  async function getStreamableVideoUrl(
+    artifactId: TypedObjectRef
+  ): Promise<string | null> {
+    if (artifactId.type !== ObjectType.VIDEO) {
+      // Previews are only available for videos.
+      return null;
+    }
 
-  return urlJoin(
-    API_BASE_URL,
-    "videos",
-    "stream",
-    artifactId.id.bucket,
-    `${artifactId.id.name}.webm?${await getAuthQueryString()}`
-  );
-}
+    return urlJoin(
+      API_BASE_URL,
+      "videos",
+      "stream",
+      artifactId.id.bucket,
+      `${artifactId.id.name}.webm?${await getAuthQueryString()}`
+    );
+  }
+);

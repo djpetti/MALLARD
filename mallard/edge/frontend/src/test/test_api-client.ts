@@ -1,3 +1,18 @@
+// Mock the retry function from ts-retry-promise before the api-client imports to leverage hoisting
+// This prevents tests from waiting for actual retry delays
+jest.mock("ts-retry-promise", () => ({
+  retry: jest.fn(async (fn, config) => {
+    // Call the function and return its result
+    // This preserves the async behavior and error handling
+    try {
+      return await fn();
+    } catch (error) {
+      // Re-throw the error to preserve the rejection
+      throw error;
+    }
+  }),
+}));
+
 import { CursorQueryResponse, ImageQuery } from "../types";
 import {
   batchUpdateMetadata,

@@ -37,6 +37,7 @@
 After every code change, you should check that the tests still pass, and address any failures. There is a task in `tasks.json` that builds and runs the tests.
 
 - Avoid tests that are too sensitive to specific implementation, e.g. tests that verify that an exact string gets logged. In general, you should try to adhere to black-box testing principles when possible.
+- Tests should use "Arrange", "Act", and "Assert" comments to clearly separate the test logic.
 
 ### Python
 

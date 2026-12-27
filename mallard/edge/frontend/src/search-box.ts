@@ -90,10 +90,18 @@ export class SearchBox extends LitElement {
       min-width: var(--search-box-min-width, 250px);
     }
 
-    md-list-item:hover {
-      /*when navigating through the items using the arrow keys:*/
+    md-list-item:hover,
+    md-list-item.active {
       background-color: var(--md-sys-color-secondary) !important;
       --md-list-item-label-text-color: var(--md-sys-color-on-secondary);
+    }
+
+    [role="status"] {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
     }
 
     app-date-picker {
@@ -147,6 +155,10 @@ export class SearchBox extends LitElement {
   @state()
   showClear: boolean = false;
 
+  /** Keep focus in the field while navigating the text suggestions. */
+  @state()
+  private activeIndex = -1;
+
   @query("#search", true)
   private searchBox!: MdFilledTextField;
 
@@ -182,6 +194,7 @@ export class SearchBox extends LitElement {
    * @private
    */
   private onTextChange(): void {
+    this.activeIndex = -1;
     // Indicate that the text changed.
     this.dispatchEvent(
       new CustomEvent<string>(SearchBox.SEARCH_STRING_CHANGED_EVENT_NAME, {
@@ -194,9 +207,17 @@ export class SearchBox extends LitElement {
 
   /**
    * Performs a search by firing the proper events.
+   * @param {string} suggestion Optional completion selected by click or Enter.
    * @private
    */
-  private startSearch(): void {
+  private startSearch(suggestion?: string): void {
+    if (suggestion !== undefined) {
+      // Remove any ellipses before completing the query.
+      this.searchBox.value = completeSearch(
+        this.searchBox.value,
+        trim(suggestion, ".")
+      );
+    }
     this.dispatchEvent(
       new CustomEvent<string>(SearchBox.SEARCH_STARTED_EVENT_NAME, {
         bubbles: true,
@@ -205,8 +226,12 @@ export class SearchBox extends LitElement {
       })
     );
 
-    // Also, once the search has been run, we should not show suggestions
-    // anymore.
+    this.hideAutocomplete();
+  }
+
+  /** Dismiss suggestions without changing the query. */
+  private hideAutocomplete(): void {
+    this.activeIndex = -1;
     this.dispatchEvent(
       new CustomEvent(SearchBox.HIDE_AUTOCOMPLETE_EVENT_NAME, {
         bubbles: true,
@@ -220,10 +245,38 @@ export class SearchBox extends LitElement {
    * @param {KeyboardEvent} event The event that occurred.
    * @private
    */
-  private onKeyPress(event: KeyboardEvent): void {
-    if (event.key == "Enter") {
-      // We should perform the actual search.
-      this.startSearch();
+  private onKeyDown(event: KeyboardEvent): void {
+    // Let the input method handle its own candidate list.
+    if (event.isComposing) {
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (!event.repeat) {
+        this.startSearch(this.autocompleteSuggestions[this.activeIndex]);
+      }
+      return;
+    }
+
+    const count = this.autocompleteSuggestions.length;
+    if (
+      !count ||
+      event.shiftKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    if (event.key === "Escape") {
+      this.hideAutocomplete();
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      this.activeIndex = (this.activeIndex + 1) % count;
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      this.activeIndex =
+        this.activeIndex <= 0 ? count - 1 : this.activeIndex - 1;
     }
   }
 
@@ -284,21 +337,6 @@ export class SearchBox extends LitElement {
     // Add it to the search string.
     const newToken = `${directive}:${selectedDate}`;
     this.addTokenToSearchString(newToken);
-  }
-
-  /**
-   * Run whenever the user clicks on an autocomplete suggestion.
-   * @param {MouseEvent} event The click event.
-   * @private
-   */
-  private onSuggestionClicked(event: MouseEvent): void {
-    let suggestion = (event.target as HTMLElement).innerText;
-    // Remove any ellipses.
-    suggestion = trim(suggestion, ".");
-
-    // Perform the search.
-    this.searchBox.value = completeSearch(this.searchBox.value, suggestion);
-    this.startSearch();
   }
 
   /**
@@ -367,7 +405,8 @@ export class SearchBox extends LitElement {
           label="Search"
           value="${this.searchString}"
           @input="${this.onTextChange}"
-          @keypress="${this.onKeyPress}"
+          @keydown="${this.onKeyDown}"
+          @blur="${() => (this.activeIndex = -1)}"
         >
           <md-icon slot="leading-icon">search</md-icon>
         </md-filled-text-field>
@@ -402,12 +441,17 @@ export class SearchBox extends LitElement {
           : nothing}
 
         <div class="autocomplete-background">
+          <span role="status"
+            >${this.autocompleteSuggestions[this.activeIndex]}</span
+          >
           ${this.showAutocomplete
             ? html`<md-list>
                 ${this.renderAutocompleteMenu()}
                 ${this.autocompleteSuggestions.map(
-                  (s) => html`
-                    <md-list-item @click="${this.onSuggestionClicked}"
+                  (s, index) => html`
+                    <md-list-item
+                      class="${index === this.activeIndex ? "active" : ""}"
+                      @click="${() => this.startSearch(s)}"
                       >${s}</md-list-item
                     >
                   `
@@ -423,6 +467,15 @@ export class SearchBox extends LitElement {
         </div>
       </div>
     `;
+  }
+
+  /** @inheritDoc */
+  protected override willUpdate(changed: PropertyValues): void {
+    super.willUpdate(changed);
+    // A refreshed list may have a different suggestion at the same index.
+    if (changed.has("autocompleteSuggestions") || changed.has("searchString")) {
+      this.activeIndex = -1;
+    }
   }
 
   /**

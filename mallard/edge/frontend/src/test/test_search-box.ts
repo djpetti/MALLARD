@@ -258,7 +258,7 @@ describe("search-box", () => {
 
     // Act.
     // Make it look like the user hit enter.
-    textField.dispatchEvent(new KeyboardEvent("keypress", { key: "Enter" }));
+    textField.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
     await searchBoxElement.updateComplete;
 
     // Assert.
@@ -292,12 +292,110 @@ describe("search-box", () => {
     const root = getShadowRoot(ConnectedSearchBox.tagName);
     const textField = root.querySelector("#search") as HTMLInputElement;
     // Make it look like the user hit a key.
-    textField.dispatchEvent(new KeyboardEvent("keypress", { key: "a" }));
+    textField.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
 
     // Assert.
     // It should not have fired any events.
     expect(searchBeginHandler).not.toBeCalled();
     expect(clearHandler).not.toBeCalled();
+  });
+
+  describe("suggestion keyboard navigation", () => {
+    let field: MdFilledTextField;
+    const started = jest.fn();
+    const hidden = jest.fn();
+
+    const press = (key: string, options: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+        ...options,
+      });
+      field.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    beforeEach(async () => {
+      searchBoxElement.searchString = "date:2023-05-19 duc";
+      searchBoxElement.autocompleteSuggestions = ["duck", "...ducks..."];
+      await searchBoxElement.updateComplete;
+      field = getShadowRoot(ConnectedSearchBox.tagName).querySelector(
+        "#search"
+      ) as MdFilledTextField;
+      searchBoxElement.addEventListener(
+        ConnectedSearchBox.SEARCH_STARTED_EVENT_NAME,
+        started
+      );
+      searchBoxElement.addEventListener(
+        ConnectedSearchBox.HIDE_AUTOCOMPLETE_EVENT_NAME,
+        hidden
+      );
+    });
+
+    it("cycles through suggestions without editing the query until Enter", async () => {
+      const root = getShadowRoot(ConnectedSearchBox.tagName);
+      const query = field.value;
+      mockCompleteSearch.mockReturnValue("date:2023-05-19 ducks");
+      field.focus();
+
+      for (const [key, expected] of [
+        ["ArrowUp", "...ducks..."],
+        ["ArrowDown", "duck"],
+        ["ArrowDown", "...ducks..."],
+      ]) {
+        expect(press(key)).toBe(true);
+        await searchBoxElement.updateComplete;
+        expect(
+          root.querySelector("md-list-item.active")?.textContent
+        ).toContain(expected);
+        expect(root.querySelector('[role="status"]')?.textContent).toBe(
+          expected
+        );
+        expect(root.activeElement).toBe(field);
+        expect(field.value).toBe(query);
+        expect(started).not.toHaveBeenCalled();
+      }
+
+      press("Enter");
+      press("Enter", { repeat: true });
+      expect(mockCompleteSearch).toHaveBeenCalledWith(query, "ducks");
+      expect(started).toHaveBeenCalledTimes(1);
+      expect(started.mock.calls[0][0].detail).toBe("date:2023-05-19 ducks");
+      expect(hidden).toHaveBeenCalledTimes(1);
+    });
+
+    it("dismisses suggestions on Escape without starting a search", async () => {
+      press("ArrowDown");
+      await searchBoxElement.updateComplete;
+      press("Escape");
+      expect(hidden).toHaveBeenCalledTimes(1);
+      expect(started).not.toHaveBeenCalled();
+      expect(field.value).toBe(searchBoxElement.searchString);
+    });
+
+    it("drops the selection when suggestions are replaced", async () => {
+      press("ArrowDown");
+      await searchBoxElement.updateComplete;
+      searchBoxElement.autocompleteSuggestions = ["duckling"];
+      await searchBoxElement.updateComplete;
+      press("Enter");
+      expect(mockCompleteSearch).not.toHaveBeenCalled();
+      expect(started.mock.calls[0][0].detail).toBe(field.value);
+    });
+
+    it("leaves editing and composition keys alone", async () => {
+      expect(press("ArrowUp", { shiftKey: true })).toBe(false);
+      expect(press("ArrowDown", { isComposing: true })).toBe(false);
+      press("Enter", { isComposing: true });
+      expect(started).not.toHaveBeenCalled();
+
+      searchBoxElement.autocompleteSuggestions = [];
+      searchBoxElement.autocompleteMenu = AutocompleteMenu.DATE;
+      await searchBoxElement.updateComplete;
+      expect(press("ArrowDown")).toBe(false);
+    });
   });
 
   each([
@@ -348,11 +446,7 @@ describe("search-box", () => {
         suggestionListElement.querySelectorAll("md-list-item");
 
       expect(listElements).toHaveLength(2);
-      const firstElement = listElements[0];
-      // For some reason, this has to be set manually to show up in the event
-      // target. Idiosyncrasy with JSDom?
-      firstElement.innerText = paddedFirstSuggestion;
-      firstElement.dispatchEvent(new MouseEvent("click", {}));
+      listElements[0].dispatchEvent(new MouseEvent("click", {}));
 
       // It should have started the search.
       expect(searchStartedEventListener).toBeCalledTimes(1);

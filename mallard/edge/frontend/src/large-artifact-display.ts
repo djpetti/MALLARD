@@ -1,5 +1,6 @@
 import { ArtifactDisplay } from "./artifact-display";
-import { css, html, TemplateResult } from "lit";
+import { css, html, PropertyValues, TemplateResult } from "lit";
+import { clamp } from "lodash-es";
 import store from "./store";
 import { ArtifactStatus } from "./types";
 import {
@@ -28,7 +29,8 @@ export class LargeArtifactDisplay extends ArtifactDisplay {
         height: calc(100dvh - 64px);
       }
 
-      #media_container {
+      #media_container,
+      .image-viewport {
         height: 100%;
         min-height: 0;
       }
@@ -69,6 +71,15 @@ export class LargeArtifactDisplay extends ArtifactDisplay {
       box-sizing: border-box;
       padding-top: 10px;
       padding-left: 10px;
+    }
+
+    .image-viewport {
+      width: 100%;
+      overflow: clip;
+    }
+
+    img#media {
+      transform-origin: top left;
     }
 
     .transcode_message_background {
@@ -144,6 +155,115 @@ export class LargeArtifactDisplay extends ArtifactDisplay {
   showLoadingAnimation = true;
 
   /**
+   * Keep wheel handling local to the full-size image.
+   * @return {TemplateResult} A viewport that clips the magnified image.
+   */
+  protected override renderImage(): TemplateResult {
+    return html`<div class="image-viewport" @wheel=${this.onImageWheel}>
+      ${super.renderImage()}
+    </div>`;
+  }
+
+  /**
+   * Zoom around the point under the pointer without changing the page layout.
+   * @param {WheelEvent} event The wheel movement over the image.
+   */
+  private onImageWheel(event: WheelEvent): void {
+    // Leave browser zoom, horizontal scrolling and modified gestures alone.
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.altKey ||
+      !event.deltaY ||
+      !event.cancelable ||
+      event.defaultPrevented
+    ) {
+      return;
+    }
+
+    const image = this.media;
+    const frame = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    if (
+      !(image instanceof HTMLImageElement) ||
+      !image.naturalWidth ||
+      !image.naturalHeight ||
+      !frame.width ||
+      !frame.height
+    ) {
+      return;
+    }
+
+    const rect = image.getBoundingClientRect();
+    const scale = rect.width / frame.width;
+    const unit =
+      event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+        ? frame.height
+        : event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? 16
+        : 1;
+    // Double the magnification for each 400 pixels of upward scrolling.
+    const zoom = clamp(scale * 2 ** ((-event.deltaY * unit) / 400), 1, 8);
+    // At either limit the page should scroll normally.
+    if (Math.abs(zoom - scale) < 0.00001) {
+      return;
+    }
+
+    // object-fit: contain positions the picture at the top center of the element.
+    const fit = Math.min(
+      rect.width / image.naturalWidth,
+      rect.height / image.naturalHeight
+    );
+    const left = (1 - (image.naturalWidth * fit) / rect.width) / 2;
+    const bottom = (image.naturalHeight * fit) / rect.height;
+    const u = (event.clientX - rect.left) / rect.width;
+    const v = (event.clientY - rect.top) / rect.height;
+    if (u < left || u > 1 - left || v < 0 || v > bottom) {
+      return;
+    }
+
+    event.preventDefault();
+    if (zoom === 1) {
+      this.resetZoom();
+      return;
+    }
+
+    // Keep the fitted area covered even when zooming out over a different point.
+    const x = (event.clientX - frame.left) / frame.width - u * zoom;
+    const y = (event.clientY - frame.top) / frame.height - v * zoom;
+    const dx = clamp(x, (1 - left) * (1 - zoom), left * (1 - zoom));
+    const dy = clamp(y, bottom * (1 - zoom), 0);
+    image.style.transform = `translate(${dx * 100}%, ${
+      dy * 100
+    }%) scale(${zoom})`;
+    // Rotating the viewport can move a magnified, off-center image out of view.
+    window.addEventListener("resize", this.resetZoom, { once: true });
+  }
+
+  /** Restore the responsive layout without retaining a global listener. */
+  private readonly resetZoom = (): void => {
+    window.removeEventListener("resize", this.resetZoom);
+    if (this.media instanceof HTMLImageElement) {
+      this.media.style.removeProperty("transform");
+    }
+  };
+
+  /**
+   * Reset the view when Lit reuses the image for a different artifact.
+   * @param {PropertyValues} changed Properties updated in this render.
+   */
+  protected override updated(changed: PropertyValues): void {
+    super.updated(changed);
+    if (
+      changed.has("sourceUrl") ||
+      changed.has("frontendId") ||
+      changed.has("type")
+    ) {
+      this.resetZoom();
+    }
+  }
+
+  /**
    * Sets up periodic reloading of the video.
    * @private
    */
@@ -216,6 +336,7 @@ export class LargeArtifactDisplay extends ArtifactDisplay {
    * @inheritDoc
    */
   public override disconnectedCallback() {
+    this.resetZoom();
     // Make sure the reload interval is not running.
     this.clearVideoReloadInterval();
   }

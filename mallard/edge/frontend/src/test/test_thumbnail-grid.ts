@@ -1,3 +1,4 @@
+import { observerFor } from "./intersection-observer";
 import {
   ConnectedThumbnailGrid,
   GroupedImages,
@@ -460,9 +461,9 @@ describe("thumbnail-grid", () => {
       // Simulate a change in the content size, which should cause it to
       // check whether to load more data.
       // Get the ResizeObserver instance.
-      expect(mockResizeObserver).toBeCalledTimes(2);
+      expect(mockResizeObserver).toBeCalledTimes(1);
       // Get the callback.
-      const observeCallback = mockResizeObserver.mock.calls[1][0];
+      const observeCallback = mockResizeObserver.mock.calls[0][0];
 
       // Call the callback.
       observeCallback();
@@ -481,11 +482,6 @@ describe("thumbnail-grid", () => {
        * Images in the second section.
        */
       let section2Images: EntitiesAndIds;
-
-      /**
-       * Mock function to use for setting custom bounding rectangles.
-       */
-      const mockGetBoundingClientRect = jest.fn();
 
       beforeEach(async () => {
         const section1CaptureDate = faker.date.past();
@@ -534,198 +530,35 @@ describe("thumbnail-grid", () => {
           ConnectedThumbnailGrid.LOAD_MORE_DATA_BOTTOM_EVENT_NAME,
           loadMoreDataHandler
         );
+      });
 
-        // Set a plausible size for the viewport.
-        Object.defineProperty(window, "innerHeight", {
-          value: 1000,
-        });
-
-        // It might have updated visibility, so clear the mocks so that the
-        // tests don't get confused.
-        for (const section of getAllSections()) {
-          (section as MockThumbnailGridSection).clearThumbnails.mockClear();
-          (section as MockThumbnailGridSection).reloadThumbnails.mockClear();
-          (
-            section as MockThumbnailGridSection
-          ).enableVisibilityTracking.mockClear();
-          (
-            section as MockThumbnailGridSection
-          ).disableVisibilityTracking.mockClear();
+      each([0, 1]).it(
+        "clears and restores section %i as it crosses the visibility margin",
+        (index: number) => {
+          const section = getSectionElement(index);
+          const { notify, options } = observerFor(section);
+          expect(options?.root).toBe(gridElement);
+          notify([section, true]);
+          expect(section.enableVisibilityTracking).toBeCalledTimes(1);
+          notify([section, false]);
+          expect(section.disableVisibilityTracking).toBeCalledTimes(1);
+          expect(section.clearThumbnails).toBeCalledTimes(1);
+          notify([section, true]);
+          expect(section.enableVisibilityTracking).toBeCalledTimes(2);
         }
-      });
+      );
 
-      /**
-       * Sets things up so that it looks like the top section is not visible.
-       */
-      function setUpTopSectionInvisible() {
-        // Arrange.
-        // Make it look like one of the sections is no longer visible.
-        mockGetBoundingClientRect.mockReturnValue({
-          top: -1000,
-          bottom: -600,
-          left: 0,
-          right: 2000,
-        });
-        const topSection = getSectionElement(0);
-        Object.assign(topSection, {
-          getBoundingClientRect: mockGetBoundingClientRect,
-        });
-
-        // Act.
-        // Simulate the user scrolling, which should cause it to clear excess
-        // data.
+      it("does not forward scroll events or load the same section twice", () => {
+        const section = getSectionElement(0);
+        const { notify } = observerFor(section);
+        const scroll = jest.fn();
+        section.addEventListener("scroll", scroll);
+        notify([section, true]);
         gridElement.dispatchEvent(new Event("scroll"));
-      }
-
-      it("clears the sections on top when enough data are loaded", () => {
-        // Act.
-        setUpTopSectionInvisible();
-
-        // Assert.
-        // It should have checked the visibility of the top section.
-        expect(mockGetBoundingClientRect).toBeCalled();
-        // It should have loaded additional data.
-        expect(loadMoreDataHandler).toBeCalledTimes(1);
-
-        // It should have created two sections.
-        const topSection = getSectionElement(0);
-        // It should have deleted data from the top section.
-        expect(topSection.clearThumbnails).toBeCalledTimes(1);
-        expect(topSection.disableVisibilityTracking).toBeCalledTimes(1);
-      });
-
-      it("reloads data on the top when necessary", () => {
-        // Arrange.
-        setUpTopSectionInvisible();
-
-        // Make it look like the top section is visible again.
-        const mockGetBoundingClientRect = jest.fn();
-        mockGetBoundingClientRect.mockReturnValue({
-          top: -300,
-          bottom: 200,
-          left: 0,
-          right: 2000,
-        });
-        const topSection = getSectionElement(0);
-        Object.assign(topSection, {
-          getBoundingClientRect: mockGetBoundingClientRect,
-        });
-
-        // Act.
-        // This should now reload the data on top.
-        gridElement.dispatchEvent(new Event("scroll"));
-
-        // Assert.
-        // It should have first deleted the top section.
-        expect(topSection.clearThumbnails).toBeCalledTimes(1);
-        expect(topSection.disableVisibilityTracking).toBeCalledTimes(1);
-        // It should have re-enabled visibility tracking on the top.
-        expect(topSection.enableVisibilityTracking).toBeCalledTimes(1);
-      });
-
-      /**
-       * Sets things up so that it looks like the bottom section is not visible.
-       */
-      function setUpBottomSectionInvisible() {
-        // Arrange.
-        // Make it look like the bottom section is no longer visible.
-        mockGetBoundingClientRect.mockReturnValue({
-          top: 1600,
-          bottom: 1900,
-          left: 0,
-          right: 2000,
-        });
-        const bottomSection = getSectionElement(1);
-        Object.assign(bottomSection, {
-          getBoundingClientRect: mockGetBoundingClientRect,
-        });
-
-        // Act.
-        // Simulate the user scrolling, which should cause it to clear excess
-        // data.
-        gridElement.dispatchEvent(new Event("scroll"));
-      }
-
-      it("deletes data on the bottom when necessary", () => {
-        // Act.
-        setUpBottomSectionInvisible();
-
-        // Assert.
-        // It should have checked the visibility of the bottom section.
-        expect(mockGetBoundingClientRect).toBeCalled();
-        // It should have loaded additional data.
-        expect(loadMoreDataHandler).toBeCalledTimes(1);
-        // It should have deleted data once.
-        const bottomSection = getSectionElement(1);
-        expect(bottomSection.clearThumbnails).toBeCalledTimes(1);
-        expect(bottomSection.disableVisibilityTracking).toBeCalledTimes(1);
-      });
-
-      it("reloads data on the bottom when necessary", () => {
-        // Arrange.
-        setUpBottomSectionInvisible();
-
-        // Make it look like the bottom section is visible again.
-        const mockGetBoundingClientRect = jest.fn();
-        mockGetBoundingClientRect.mockReturnValue({
-          top: 800,
-          bottom: 1600,
-          left: 0,
-          right: 2000,
-        });
-        const bottomSection = getSectionElement(1);
-        Object.assign(bottomSection, {
-          getBoundingClientRect: mockGetBoundingClientRect,
-        });
-
-        // Act.
-        // This should now reload the data on top.
-        gridElement.dispatchEvent(new Event("scroll"));
-
-        // Assert.
-        // It should have first deleted the bottom section.
-        expect(bottomSection.clearThumbnails).toBeCalledTimes(1);
-        expect(bottomSection.disableVisibilityTracking).toBeCalledTimes(1);
-        // It should have re-enabled visibility tracking on the bottom section.
-        expect(bottomSection.enableVisibilityTracking).toBeCalledTimes(1);
-      });
-
-      it("does not clear or reload any data when it doesn't need to", () => {
-        // Act.
-        // By default, a scroll event should do nothing as long as both
-        // elements are visible.
-        gridElement.dispatchEvent(new Event("scroll"));
-
-        // Assert.
-        const topSection = getSectionElement(0);
-        const bottomSection = getSectionElement(1);
-
-        // It should not have deleted data.
-        expect(topSection.clearThumbnails).not.toBeCalled();
-        expect(bottomSection.clearThumbnails).not.toBeCalled();
-        expect(topSection.disableVisibilityTracking).not.toBeCalled();
-        expect(bottomSection.disableVisibilityTracking).not.toBeCalled();
-        // It should not have reloaded anything.
-        expect(topSection.reloadThumbnails).not.toBeCalled();
-        expect(bottomSection.reloadThumbnails).not.toBeCalled();
-        expect(topSection.enableVisibilityTracking).not.toBeCalled();
-        expect(bottomSection.enableVisibilityTracking).not.toBeCalled();
-      });
-
-      it("propagates scroll events to the section elements", () => {
-        // Arrange.
-        // Listen for scroll events on the sections.
-        const scrollEventHandler = jest.fn();
-        for (const section of getAllSections()) {
-          section.addEventListener("scroll", scrollEventHandler);
-        }
-
-        // Act.
-        gridElement.dispatchEvent(new Event("scroll"));
-
-        // Assert.
-        // It should have dispatched a scroll event on all the sections.
-        expect(scrollEventHandler).toBeCalledTimes(getAllSections().length);
+        notify([section, true]);
+        expect(scroll).not.toBeCalled();
+        expect(section.enableVisibilityTracking).toBeCalledTimes(1);
+        expect(section.clearThumbnails).not.toBeCalled();
       });
 
       it("supports enabling or disabling tracking twice", () => {
@@ -743,26 +576,22 @@ describe("thumbnail-grid", () => {
         expect(gridElement.isTrackingEnabled).toEqual(true);
       });
 
-      it("responds to a change in the content size", async () => {
-        // Arrange.
-        // Make it look like the top section is invisible.
-        setUpTopSectionInvisible();
-
-        // Act.
-        // Simulate a change in the content size, which should cause it to
-        // update visibility.
-        // Get the ResizeObserver instance.
-        expect(mockResizeObserver).toBeCalledTimes(2);
-        // Get the callback.
-        const observeCallback = mockResizeObserver.mock.calls[0][0];
-
-        // Call the callback.
-        observeCallback();
-
-        // Assert.
-        // It should have cleared the top section.
-        const topSection = getSectionElement(0);
-        expect(topSection.clearThumbnails).toBeCalledTimes(1);
+      it("keeps a half-viewport buffer when the window height changes", () => {
+        const section = getSectionElement(0);
+        const initial = observerFor(section);
+        const height = window.innerHeight;
+        try {
+          initial.notify([section, true]);
+          Object.defineProperty(window, "innerHeight", { value: 1000 });
+          window.dispatchEvent(new Event("resize"));
+          const resized = observerFor(section);
+          expect(initial.observer.disconnect).toHaveBeenCalled();
+          expect(resized.options?.rootMargin).toBe("500px 0px");
+          resized.notify([section, false]);
+          expect(section.clearThumbnails).toBeCalledTimes(1);
+        } finally {
+          Object.defineProperty(window, "innerHeight", { value: height });
+        }
       });
     });
 

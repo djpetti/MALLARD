@@ -16,9 +16,9 @@ Object.defineProperty(window, "matchMedia", {
 // Workaround for https://github.com/mui/mui-x/issues/12983
 Object.defineProperty(window, "IntersectionObserver", {
   value: jest.fn().mockImplementation(() => ({
-    observe: () => null,
-    unobserve: () => null,
-    disconnect: () => null,
+    observe: jest.fn(),
+    unobserve: jest.fn(),
+    disconnect: jest.fn(),
   })),
 });
 global.HTMLElement.prototype.attachInternals = () => ({

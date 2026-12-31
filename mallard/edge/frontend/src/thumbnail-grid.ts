@@ -233,6 +233,11 @@ export class ThumbnailGrid extends InfiniteScrollingElement {
   /**
    * @inheritDoc
    */
+  protected override getVisibilityRoot(): Element {
+    return this;
+  }
+
+  /** @inheritDoc */
   protected override loadNextSection(): boolean {
     if (!this.hasMorePages) {
       // We have nothing more to load, so don't bother.
@@ -388,7 +393,7 @@ export class ThumbnailGrid extends InfiniteScrollingElement {
   protected override async updated(_changedProperties: PropertyValues) {
     super.updated(_changedProperties);
 
-    if (_changedProperties.has("groupedArtifacts")) {
+    if (_changedProperties.get("groupedArtifacts") !== undefined) {
       // Reset the visibility tracker, since it could be invalid with these
       // new images.
       this.resetVisibilityTracking();
@@ -432,15 +437,6 @@ export class ThumbnailGrid extends InfiniteScrollingElement {
     if (this.groupedArtifacts.length == 0) {
       this.loadNextSection();
     }
-
-    // The visibility checking code relies on receiving scroll events.
-    // However, scroll events only go to this element instead of the section
-    // elements, so we manually forward them to get around this.
-    this.addEventListener("scroll", () => {
-      for (const child of this.gridContent.children) {
-        child.dispatchEvent(new Event("scroll"));
-      }
-    });
   }
 }
 

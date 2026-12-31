@@ -1,4 +1,4 @@
-import { css, html, nothing } from "lit";
+import { css, html, nothing, PropertyValues } from "lit";
 import { property, query } from "lit/decorators.js";
 import "./artifact-thumbnail";
 import store, { RootState } from "./store";
@@ -168,6 +168,25 @@ export class ThumbnailGridSection extends VisibilityCheckingContainer {
   /**
    * @inheritDoc
    */
+  protected override getVisibilityRoot(): Element | null {
+    // The section lives in the scrolling grid's shadow tree.
+    const root = this.getRootNode();
+    return root instanceof ShadowRoot ? root.host : null;
+  }
+
+  /** @inheritDoc */
+  protected override updated(changes: PropertyValues) {
+    super.updated(changes);
+    // firstUpdated already observed the initial render.
+    if (
+      changes.get("displayedArtifacts") !== undefined ||
+      changes.get("expanded") !== undefined
+    ) {
+      this.resetVisibilityTracking();
+    }
+  }
+
+  /** @inheritDoc */
   protected override onChildrenVisible(_children: Element[]) {
     // Load the thumbnails.
     this.dispatchEvent(

@@ -1,3 +1,4 @@
+import { observerFor } from "./intersection-observer";
 import { ConnectedThumbnailGridSection } from "../thumbnail-grid-section";
 import {
   fakeArtifactEntity,
@@ -283,11 +284,6 @@ describe("thumbnail-grid-section", () => {
 
   describe("visibility tracking", () => {
     /**
-     * Mock function to use for setting custom bounding rectangles.
-     */
-    const mockGetBoundingClientRect = jest.fn();
-
-    /**
      * @return {HTMLCollection} The collection of all the thumbnail elements.
      */
     function getAllThumbnailElements(): HTMLCollection {
@@ -317,16 +313,6 @@ describe("thumbnail-grid-section", () => {
       // Make sure visibility tracking is in a well-defined state.
       gridSectionElement.disableVisibilityTracking();
       gridSectionElement.enableVisibilityTracking();
-
-      // Set a plausible size for the viewport.
-      Object.defineProperty(window, "innerHeight", {
-        value: 1000,
-      });
-
-      // It might have updated visibility, so clear the mocks so that the
-      // tests don't get confused.
-      clearEventHandler.mockClear();
-      reloadEventHandler.mockClear();
     });
 
     enum Condition {
@@ -362,93 +348,91 @@ describe("thumbnail-grid-section", () => {
       }
     );
 
-    it("will not check visibility of unconnected elements", () => {
-      // Arrange.
-      // Make it look like the thumbnails are unconnected.
-      for (const thumbnail of getAllThumbnailElements()) {
-        Object.defineProperty(thumbnail, "isConnected", { value: false });
-        Object.assign(thumbnail, {
-          getBoundingClientRect: mockGetBoundingClientRect,
-        });
-      }
-
-      // Act.
-      // Force it to update the visibility.
-      gridSectionElement.disableVisibilityTracking();
-      gridSectionElement.enableVisibilityTracking();
-
-      // Assert.
-      // It should not have checked visibility.
-      expect(mockGetBoundingClientRect).not.toBeCalled();
-    });
-
-    /**
-     * Sets things up so that it looks like the first thumbnail is not visible.
-     */
-    function setUpFirstThumbnailInvisible() {
-      // Arrange.
-      // Make it look like one of the thumbnails is no longer visible.
-      mockGetBoundingClientRect.mockReturnValue({
-        top: -1000,
-        bottom: -800,
-        left: 0,
-        right: 200,
-      });
-      const firstThumbnail = getThumbnailElement(0);
-      Object.assign(firstThumbnail, {
-        getBoundingClientRect: mockGetBoundingClientRect,
-      });
-
-      // Act.
-      // Simulate the user scrolling, which should cause it to clear excess
-      // data.
-      gridSectionElement.dispatchEvent(new Event("scroll"));
-    }
-
-    it("clears thumbnails when enough data are loaded", () => {
-      // Act.
-      setUpFirstThumbnailInvisible();
-
-      // Assert.
-      // It should have checked the visibility on the thumbnail.
-      expect(mockGetBoundingClientRect).toBeCalled();
-      // It should have cleared the first thumbnail.
-      expect(clearEventHandler).toBeCalledTimes(1);
-      const firstThumbnail = getThumbnailElement(0);
-      expect(clearEventHandler.mock.calls[0][0].detail).toEqual([
-        firstThumbnail.frontendId,
-      ]);
-    });
-
-    it("reloads data when necessary", () => {
-      // Arrange.
-      setUpFirstThumbnailInvisible();
-
-      // Make it look like the first thumbnail is visible again.
-      mockGetBoundingClientRect.mockReturnValue({
-        top: 0,
-        bottom: 200,
-        left: 0,
-        right: 200,
-      });
-
-      // Act.
-      // It should now reload the data on top.
-      gridSectionElement.dispatchEvent(new Event("scroll"));
-
-      // Assert.
-      // It should have first deleted the first thumbnail.
-      expect(clearEventHandler).toBeCalledTimes(1);
-      const firstThumbnail = getThumbnailElement(0);
-      expect(clearEventHandler.mock.calls[0][0].detail).toEqual([
-        firstThumbnail.frontendId,
-      ]);
-
-      // It should then have reloaded the thumbnail.
+    it("loads and clears thumbnails in batches as their visibility changes", () => {
+      const first = getThumbnailElement(0);
+      const last = getThumbnailElement(2);
+      const { notify } = observerFor(first);
+      notify([first, true], [last, true]);
       expect(reloadEventHandler).toBeCalledTimes(1);
       expect(reloadEventHandler.mock.calls[0][0].detail).toEqual([
-        firstThumbnail.frontendId,
+        first.frontendId,
+        last.frontendId,
       ]);
+
+      notify([first, false], [last, true]);
+      expect(clearEventHandler.mock.calls[0][0].detail).toEqual([
+        first.frontendId,
+      ]);
+      expect(reloadEventHandler).toBeCalledTimes(1);
+      notify([first, true]);
+      expect(reloadEventHandler.mock.calls[1][0].detail).toEqual([
+        first.frontendId,
+      ]);
+    });
+
+    it("uses the last visibility change for a thumbnail in a single batch", () => {
+      const thumbnail = getThumbnailElement(0);
+      observerFor(thumbnail).notify([thumbnail, true], [thumbnail, false]);
+      expect(reloadEventHandler).not.toHaveBeenCalled();
+      expect(clearEventHandler).not.toHaveBeenCalled();
+    });
+
+    it("ignores an entry if the thumbnail has already been removed", () => {
+      const thumbnail = getThumbnailElement(0);
+      const { notify } = observerFor(thumbnail);
+      thumbnail.remove();
+      notify([thumbnail, true]);
+      expect(reloadEventHandler).not.toHaveBeenCalled();
+    });
+
+    it("uses the scrolling host for thumbnails inside a grid shadow tree", () => {
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      try {
+        host.attachShadow({ mode: "open" }).appendChild(gridSectionElement);
+        const thumbnail =
+          gridSectionElement.shadowRoot!.querySelector("artifact-thumbnail")!;
+        expect(observerFor(thumbnail).options?.root).toBe(host);
+      } finally {
+        document.body.appendChild(gridSectionElement);
+        host.remove();
+      }
+    });
+
+    it("tracks newly rendered thumbnails and ignores stale callbacks", async () => {
+      const old = observerFor(getThumbnailElement(0));
+      const id = faker.datatype.uuid();
+      gridSectionElement.displayedArtifacts = [
+        ...gridSectionElement.displayedArtifacts,
+        id,
+      ];
+      await gridSectionElement.updateComplete;
+      const thumbnail = getThumbnailElement(3);
+      old.notify([getThumbnailElement(0), true]);
+      observerFor(thumbnail).notify([thumbnail, true]);
+      expect(reloadEventHandler).toBeCalledTimes(1);
+      expect(reloadEventHandler.mock.calls[0][0].detail).toEqual([id]);
+    });
+
+    it("disconnects and restores only tracking that was enabled", () => {
+      const thumbnail = getThumbnailElement(0);
+      const initial = observerFor(thumbnail);
+      gridSectionElement.remove();
+      expect(initial.observer.disconnect).toHaveBeenCalled();
+      initial.notify([thumbnail, true]);
+      expect(reloadEventHandler).not.toHaveBeenCalled();
+      document.body.appendChild(gridSectionElement);
+      const resumed = observerFor(thumbnail);
+      expect(resumed.observer).not.toBe(initial.observer);
+      resumed.notify([thumbnail, true]);
+      expect(reloadEventHandler).toHaveBeenCalledTimes(1);
+
+      gridSectionElement.disableVisibilityTracking();
+      gridSectionElement.remove();
+      document.body.appendChild(gridSectionElement);
+      expect(gridSectionElement.isTrackingEnabled).toBe(false);
+      resumed.notify([thumbnail, false]);
+      expect(clearEventHandler).not.toHaveBeenCalled();
     });
   });
 
